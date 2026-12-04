@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>لوحة تحكم الروايات</title>
+<style>
+:root{--bg:#14110d;--card:#211b14;--line:#3a2f20;--gold:#d4a64a;--txt:#f3e9d2;--mut:#9a8f7a;--red:#c0392b;--grn:#3e9b5a}
+*{box-sizing:border-box}body{margin:0;font-family:"Segoe UI",Tahoma,system-ui,Arial,sans-serif;background:var(--bg);color:var(--txt);line-height:1.7}
+header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line);background:#1a150f;position:sticky;top:0;z-index:5}
+header b{color:var(--gold);font-size:18px}nav{display:flex;gap:6px;overflow-x:auto;padding:10px 12px;border-bottom:1px solid var(--line);background:#1a150f}
+nav button{white-space:nowrap;background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:20px;padding:7px 14px;font-size:14px;cursor:pointer}
+nav button.on{background:var(--gold);color:#14110d;border-color:var(--gold);font-weight:700}
+main{max-width:900px;margin:0 auto;padding:14px}
+h3{color:var(--gold);margin:6px 0 10px}.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:10px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.stat{text-align:center}.stat .n{font-size:30px;color:var(--gold);font-weight:700}
+button.b{background:var(--gold);color:#14110d;border:0;border-radius:10px;padding:8px 16px;margin:4px 0 0 6px;font-weight:700;cursor:pointer;font-size:14px}
+button.b.no{background:var(--red);color:#fff}button.b.ok{background:var(--grn);color:#fff}button.b.gh{background:transparent;color:var(--gold);border:1px solid var(--gold)}
+input,textarea,select{width:100%;padding:10px;margin:4px 0 8px;border-radius:10px;border:1px solid var(--line);background:#14110d;color:var(--txt);font:inherit}
+label{color:var(--mut);font-size:13px;display:block;margin-top:6px}.mut{color:var(--mut);font-size:13px}.tag{display:inline-block;padding:1px 10px;border-radius:12px;font-size:12px;background:#3a2f20;margin-left:6px}
+.tag.p{background:#7a5a10}.tag.v{background:#2a6a3a}pre{white-space:pre-wrap;background:#14110d;border-radius:8px;padding:8px;max-height:200px;overflow:auto;font:inherit;font-size:14px}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#000c;border:1px solid var(--gold);padding:8px 18px;border-radius:20px;display:none;z-index:9}
+#login{max-width:380px;margin:12vh auto;padding:0 14px}.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}
+</style></head><body>
+<div id="login" class="card">
+  <h3 style="text-align:center;font-size:22px">لوحة تحكم الروايات</h3>
+  <label>الإيميل</label><input id="em" type="email" dir="ltr" autocomplete="username">
+  <label>كلمة السر</label><input id="pw" type="password" dir="ltr" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
+  <button class="b" style="width:100%" onclick="doLogin()">دخول</button>
+  <p id="lerr" class="mut" style="text-align:center"></p>
+</div>
+<div id="app" style="display:none">
+  <header><b>لوحة التحكم</b><span><span id="who" class="mut"></span> <button class="b gh" onclick="doLogout()">خروج</button></span></header>
+  <nav id="nav"></nav>
+  <main id="view"></main>
+</div>
+<div id="toast"></div>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getDatabase,ref,get,set,update,remove,query,orderByChild,equalTo} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+// ===== املأ من Firebase Console > Project settings > Your apps > Web app (firebaseConfig) =====
+const firebaseConfig = {
+  apiKey: "AIzaSyDVs8_nS1k9TcZpHkiSJ97-3g7g2g4ftQE",
+  authDomain: "sudanese-novels.firebaseapp.com",
+  databaseURL: "https://sudanese-novels-default-rtdb.firebaseio.com",
+  projectId: "sudanese-novels",
+  appId: "1:175891901449:web:38936b8b433cc637279cd8"
+};
+// =============================================================================================
+const app = initializeApp(firebaseConfig), auth = getAuth(app), db = getDatabase(app);
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const toast = m => { const t=$("toast"); t.textContent=m; t.style.display="block"; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display="none",3000); };
+const TABS = [["dash","الرئيسية"],["pn","روايات للمراجعة"],["pc","فصول للمراجعة"],["novels","الروايات"],["comments","التعليقات والتقييمات"],["users","المستخدمين"],["vip","VIP"],["settings","الإعدادات"]];
+let CFG = {};
+const loadCfg = async () => { CFG = (await get(ref(db,"config/app"))).val() || {}; return CFG; };
+const cats = () => String(CFG.categories||"").split(",").map(x=>x.trim()).filter(Boolean);
+const feat = () => String(CFG.featured||"").split(",").map(x=>x.trim()).filter(Boolean);
+const list = snap => { const a=[]; snap.forEach(c=>{a.push({key:c.key,...c.val()})}); return a; };
+let CUR = "dash";
+
+window.doLogin = async () => { $("lerr").textContent=""; try { await signInWithEmailAndPassword(auth, $("em").value.trim(), $("pw").value); } catch(e){ $("lerr").textContent = "فشل الدخول (" + (e.code||"") + ")"; } };
+window.doLogout = () => signOut(auth);
+onAuthStateChanged(auth, async u => {
+  if (!u) { $("login").style.display=""; $("app").style.display="none"; return; }
+  let ok = false;
+  try { ok = (await get(ref(db, "admins/" + u.uid))).exists(); } catch(e) { ok = false; }
+  if (!ok) { $("lerr").textContent = "الحساب ده ما أدمن. الـ UID بتاعك: " + u.uid; $("login").style.display=""; $("app").style.display="none"; signOut(auth); return; }
+  $("login").style.display="none"; $("app").style.display=""; $("who").textContent = u.email || "";
+  $("nav").innerHTML = TABS.map(t=>`<button id="t_${t[0]}" onclick="show('${t[0]}')">${t[1]}</button>`).join("");
+  loadCfg().catch(()=>{}).then(()=>show(location.hash.slice(1) || "dash"));
+});
+
+window.show = async tab => {
+  CUR = tab; location.hash = tab;
+  document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on", b.id==="t_"+tab));
+  const v = $("view"); v.innerHTML = "<p class='mut'>جاري التحميل...</p>";
+  try { await VIEWS[tab](v); } catch(e) { v.innerHTML = "<div class='card'>خطأ: " + esc(e.code||e.message) + "<br><span class='mut'>غالباً القواعد أو الاتصال.</span></div>"; }
+};
+
+const VIEWS = {
+  async users(v) {
+    const [u,b] = await Promise.all([get(ref(db,"users")),get(ref(db,"bans"))]); const B={}; b.forEach(c=>{B[c.key]=true});
+    const a = []; u.forEach(c=>a.push({uid:c.key,name:c.child("profile/name").val(),email:c.child("profile/email").val(),role:c.child("profile/role").val(),until:c.child("vip/until").val()}));
+    v.innerHTML = `<h3>المستخدمين (${a.length})</h3><input id="us" placeholder="بحث بالاسم أو الإيميل" oninput="filterUsers()">` + `<div id="ul"></div>`;
+    window._users = a; window._bans = B; filterUsers();
+  },
+  async settings(v) {
+    await loadCfg(); const c=CFG;
+    v.innerHTML = `<h3>الإعدادات العامة</h3>
+    <div class="card"><b>إيقاف التطبيق (صيانة)</b><div class="mut">لما تقفلو، التطبيق بيطلع الرسالة لكل المستخدمين ويمنع الاستخدام.</div>
+      <label><input type="checkbox" id="s_en" style="width:auto" ${c.enabled===false?"":"checked"}> التطبيق شغال</label>
+      <label>رسالة الصيانة</label><textarea id="s_msg" rows="2">${esc(c.message)}</textarea></div>
+    <div class="card"><b>التحديث الإجباري</b><label>أقل نسخة مسموحة (رقم versionCode)</label><input id="s_min" type="number" dir="ltr" value="${esc(c.minVersion||"")}">
+      <label>رسالة التحديث</label><textarea id="s_um" rows="2">${esc(c.updateMessage)}</textarea><label>رابط التحديث</label><input id="s_uu" dir="ltr" value="${esc(c.updateUrl)}"></div>
+    <div class="card"><b>اشتراك VIP</b><label>السعر الشهري (نص يظهر كما هو، مثلاً 2000 جنيه)</label><input id="s_vp" value="${esc(c.vipPrice)}"></div>
+    <div class="card"><b>التصنيفات</b><label>تصنيف في كل سطر</label><textarea id="s_cat" rows="5">${esc(cats().join("\n"))}</textarea></div>
+    <div class="card"><b>إعلان للجميع</b><label>نص الإعلان (فاضي = بدون إعلان)</label><textarea id="s_an" rows="2">${esc(c.announcement)}</textarea></div>
+    <div class="card"><b>الروايات المميزة</b><div class="mut">تتحكم فيها من تبويب الروايات (زر مميزة). الحالية: ${feat().length}</div></div>
+    <button class="b ok" onclick="saveCfg()">حفظ الإعدادات</button>`;
+  },
+  async dash(v) {
+    const [u,n,sn,sc] = await Promise.all([get(ref(db,"users")),get(ref(db,"novels")),get(ref(db,"submissions/novels")),get(ref(db,"submissions/chapters"))]);
+    let users=0, vip=0, now=Date.now(); u.forEach(c=>{users++; const t=c.child("vip/until").val(); if(t>now) vip++;});
+    let novels=0; n.forEach(()=>{novels++});
+    let pn=0; sn.forEach(c=>{ if(c.child("status").val()==="pending") pn++; });
+    let pc=0; sc.forEach(nv=>nv.forEach(c=>{ if(c.child("status").val()==="pending") pc++; }));
+    const S=(l,x,t)=>`<div class="card stat" ${t?`onclick="show('${t}')" style="cursor:pointer"`:""}><div class="n">${x}</div><div class="mut">${l}</div></div>`;
+    await loadCfg(); let bn=0; try{ (await get(ref(db,"bans"))).forEach(()=>{bn++}); }catch(e){}
+    v.innerHTML = `<div class="card">حالة التطبيق: ${CFG.enabled===false?"<b style='color:#e66'>متوقف (صيانة)</b>":"<b style='color:#6c6'>شغال</b>"} <button class="b gh" onclick="show('settings')">الإعدادات</button></div><h3>الإحصائيات</h3><div class="grid">${S("المستخدمين",users)}${S("مشتركين VIP حالياً",vip,"vip")}${S("روايات منشورة",novels,"novels")}${S("محظورين",bn,"users")}${S("روايات تنتظر المراجعة",pn,"pn")}${S("فصول تنتظر المراجعة",pc,"pc")}</div>
+    <p class="mut">عدد المستخدمين بيحسب من الذين أنشأوا ملفاً شخصياً أو VIP في القاعدة.</p>`;
+  },
+  async pn(v) {
+    const a = list(await get(ref(db,"submissions/novels"))).filter(n=>n.status==="pending");
+    v.innerHTML = "<h3>روايات للمراجعة</h3>" + (a.length ? "" : "<div class='card mut'>ما في روايات للمراجعة.</div>");
+    a.forEach(n => v.insertAdjacentHTML("beforeend", `<div class="card"><b>${esc(n.title)}</b> <span class="tag p">بانتظار</span>
+      <div class="mut">الكاتب: ${esc(n.authorName)} | التصنيف: ${esc(n.category)}</div><pre>${esc(n.description)}</pre>
+      <button class="b ok" onclick="approveNovel('${esc(n.key)}')">قبول ونشر</button><button class="b no" onclick="rejectItem('submissions/novels/${esc(n.key)}','${esc(n.authorUid)}','${esc(n.title)}')">رفض</button></div>`));
+  },
+  async pc(v) {
+    const s = await get(ref(db,"submissions/chapters")); const items=[];
+    s.forEach(nv => nv.forEach(c => { const x=c.val(); if (x.status==="pending") items.push({nid:nv.key,cid:c.key,...x}); }));
+    v.innerHTML = "<h3>فصول للمراجعة</h3>" + (items.length ? "" : "<div class='card mut'>ما في فصول للمراجعة.</div>");
+    for (const c of items) { const nt = (await get(ref(db,"novels/"+c.nid+"/title"))).val();
+      v.insertAdjacentHTML("beforeend", `<div class="card"><b>${esc(c.title)}</b> <span class="tag ${c.premium?"v":""}">${c.premium?"مدفوع":"مجاني"}</span>
+      <div class="mut">الرواية: ${nt?esc(nt):"<span style='color:#e88'>غير منشورة بعد (انشرها أولاً)</span>"} | الترتيب: ${esc(c.order)}</div><pre>${esc((c.text||"").slice(0,1500))}</pre>
+      <button class="b ok" onclick="approveChapter('${esc(c.nid)}','${esc(c.cid)}')">قبول ونشر</button><button class="b no" onclick="rejectItem('submissions/chapters/${esc(c.nid)}/${esc(c.cid)}','${esc(c.authorUid)}','${esc(c.title)}')">رفض</button></div>`); }
+  },
+  async novels(v) {
+    const a = list(await get(ref(db,"novels")));
+    await loadCfg(); const F=feat();
+    v.innerHTML = `<h3>الروايات المنشورة</h3><button class="b ok" onclick="addNovel()">+ نشر رواية جديدة</button>` + (a.length ? "" : "<div class='card mut'>ما في روايات منشورة بعد.</div>");
+    a.forEach(n => v.insertAdjacentHTML("beforeend", `<div class="card"><b>${esc(n.title)}</b> ${F.includes(n.key)?'<span class="tag v">مميزة</span>':""}<div class="mut">${esc(n.authorName)} | ${esc(n.category)}</div>
+      <button class="b gh" onclick="toggleFeat('${esc(n.key)}')">${F.includes(n.key)?"إزالة من المميزة":"اجعلها مميزة"}</button><button class="b" onclick="editNovel('${esc(n.key)}')">تعديل</button><button class="b gh" onclick="novelChapters('${esc(n.key)}')">الفصول</button><button class="b no" onclick="delNovel('${esc(n.key)}')">حذف</button></div>`));
+  },
+  async comments(v) {
+    const a = list(await get(ref(db,"novels")));
+    v.innerHTML = `<h3>التعليقات</h3><div class="card"><label>اختار الرواية</label><select id="cn" onchange="loadComments()"><option value="">--</option>${a.map(n=>`<option value="${esc(n.key)}">${esc(n.title)}</option>`).join("")}</select><div id="cl"></div></div><div id="rl"></div>`;
+  },
+  async vip(v) {
+    v.innerHTML = `<h3>اشتراك VIP</h3><div class="card"><label>إيميل المستخدم (كما سجل في التطبيق)</label><input id="ve" dir="ltr" type="email">
+    <label>عدد الأيام</label><input id="vd" type="number" value="30" dir="ltr"><button class="b ok" onclick="grantVip()">تفعيل / تمديد من اليوم</button><button class="b no" onclick="revokeVip()">إلغاء VIP</button><div id="vm" class="mut"></div></div>`;
+  }
+};
+
+window.approveNovel = async id => {
+  const s = (await get(ref(db,"submissions/novels/"+id))).val(); if (!s) return;
+  const pub = {...s, status:"approved", createdAt: s.createdAt || Date.now()};
+  await set(ref(db,"novels/"+id), pub);
+  await remove(ref(db,"submissions/novels/"+id));
+  await notify(s.authorUid, "review", "تم قبول روايتك", s.title);
+  toast("تم النشر"); show("pn");
+};
+window.approveChapter = async (nid,cid) => {
+  const s = (await get(ref(db,`submissions/chapters/${nid}/${cid}`))).val(); if (!s) return;
+  if (!(await get(ref(db,"novels/"+nid))).exists()) { toast("انشر الرواية أولاً"); return; }
+  const meta = {title:s.title, order:s.order ?? 0, premium:s.premium===true, authorUid:s.authorUid, status:"approved", createdAt:Date.now()};
+  await set(ref(db,`chapters/${nid}/${cid}`), meta);
+  await set(ref(db,`chapterText/${nid}/${cid}`), {text: s.text || ""});
+  await remove(ref(db,`submissions/chapters/${nid}/${cid}`));
+  await notify(s.authorUid, "review", "تم قبول فصلك", s.title);
+  toast("تم النشر"); show("pc");
+};
+window.rejectItem = async (path, uid, title) => {
+  const why = prompt("سبب الرفض (اختياري)"); if (why === null) return;
+  await update(ref(db,path), {status:"rejected", rejectReason: why});
+  await notify(uid, "review", "تم رفض: " + title, why || "");
+  toast("تم الرفض"); show(CUR);
+};
+async function notify(uid, type, title, body) {
+  if (!uid) return;
+  try { await set(ref(db,`notifications/${uid}/n${Date.now()}`), {type, text: title + (body ? " - " + body : ""), createdAt: Date.now(), read:false}); } catch(e) {}
+}
+window.saveCfg = async () => {
+  const old = CFG, an = $("s_an").value.trim();
+  const upd = {enabled: $("s_en").checked, message: $("s_msg").value.trim(), minVersion: Number($("s_min").value)||0, updateMessage: $("s_um").value.trim(), updateUrl: $("s_uu").value.trim(),
+    vipPrice: $("s_vp").value.trim(), categories: $("s_cat").value.split("\n").map(x=>x.trim()).filter(Boolean).join(","), announcement: an};
+  if (an !== (old.announcement||"")) upd.announcementTs = Date.now();
+  await update(ref(db,"config/app"), upd); await loadCfg(); toast("تم الحفظ");
+};
+window.toggleFeat = async id => { await loadCfg(); let F=feat(); F = F.includes(id) ? F.filter(x=>x!==id) : [...F,id]; await update(ref(db,"config/app"),{featured:F.join(",")}); show("novels"); };
+window.filterUsers = () => {
+  const q = ($("us").value||"").toLowerCase(), now = Date.now();
+  $("ul").innerHTML = window._users.filter(u=>!q || (u.name||"").toLowerCase().includes(q) || (u.email||"").toLowerCase().includes(q)).slice(0,100).map(u=>{
+    const bn = window._bans[u.uid], vip = u.until > now;
+    return `<div class="card"><b>${esc(u.name)}</b> ${vip?'<span class="tag v">VIP</span>':""}${bn?'<span class="tag" style="background:#7a2020">محظور</span>':""}${u.role==="writer"?'<span class="tag">كاتب</span>':""}
+    <div class="mut" dir="ltr" style="text-align:right">${esc(u.email)}</div>
+    ${bn?`<button class="b ok" onclick="setBan('${esc(u.uid)}',false)">رفع الحظر</button>`:`<button class="b no" onclick="setBan('${esc(u.uid)}',true)">حظر</button>`}</div>`}).join("") || "<p class='mut'>ما في نتائج.</p>";
+};
+window.setBan = async (uid, on) => { if (on && !confirm("حظر المستخدم؟ ما بيقدر يعلق أو يقيّم أو يرسل روايات.")) return; await set(ref(db,"bans/"+uid), on ? true : null); toast(on?"تم الحظر":"تم رفع الحظر"); show("users"); };
+window.addNovel = async () => {
+  await loadCfg(); const C=cats();
+  $("view").innerHTML = `<h3>نشر رواية</h3><div class="card"><label>العنوان</label><input id="e_t"><label>اسم الكاتب</label><input id="e_a">
+  <label>التصنيف</label>${C.length?`<select id="e_c">${C.map(x=>`<option>${esc(x)}</option>`).join("")}</select>`:`<input id="e_c">`}
+  <label>الوصف</label><textarea id="e_d" rows="6"></textarea><button class="b ok" onclick="saveNewNovel()">نشر</button><button class="b gh" onclick="show('novels')">رجوع</button></div>`;
+};
+window.saveNewNovel = async () => {
+  const t=$("e_t").value.trim(); if(!t){toast("اكتب العنوان");return;}
+  const id="n"+Date.now();
+  await set(ref(db,"novels/"+id), {title:t, authorName:$("e_a").value.trim(), authorUid:auth.currentUser.uid, category:$("e_c").value.trim(), description:$("e_d").value, status:"approved", createdAt:Date.now()});
+  toast("تم النشر"); show("novels");
+};
+window.addChapter = async nid => {
+  const t=$("c_t").value.trim(); if(!t){toast("اكتب عنوان الفصل");return;}
+  const id="c"+Date.now();
+  await set(ref(db,`chapters/${nid}/${id}`), {title:t, order:Number($("c_o").value)||0, premium:$("c_p").checked, authorUid:auth.currentUser.uid, status:"approved", createdAt:Date.now()});
+  await set(ref(db,`chapterText/${nid}/${id}`), {text: $("c_x").value});
+  toast("تم نشر الفصل"); novelChapters(nid);
+};
+window.editNovel = async id => {
+  const n = (await get(ref(db,"novels/"+id))).val();
+  $("view").innerHTML = `<h3>تعديل الرواية</h3><div class="card"><label>العنوان</label><input id="e_t" value="${esc(n.title)}">
+  <label>الكاتب (الاسم)</label><input id="e_a" value="${esc(n.authorName)}"><label>التصنيف</label><input id="e_c" value="${esc(n.category)}" list="catl"><datalist id="catl">${cats().map(x=>`<option>${esc(x)}</option>`).join("")}</datalist>
+  <label>الوصف</label><textarea id="e_d" rows="6">${esc(n.description)}</textarea>
+  <button class="b ok" onclick="saveNovel('${esc(id)}')">حفظ</button><button class="b gh" onclick="show('novels')">رجوع</button></div>`;
+};
+window.saveNovel = async id => {
+  await update(ref(db,"novels/"+id), {title:$("e_t").value.trim(), authorName:$("e_a").value.trim(), category:$("e_c").value.trim(), description:$("e_d").value});
+  toast("تم الحفظ"); show("novels");
+};
+window.delNovel = async id => {
+  if (!confirm("حذف الرواية وكل فصولها؟ ما في رجعة.")) return;
+  await remove(ref(db,"novels/"+id)); await remove(ref(db,"chapters/"+id)); await remove(ref(db,"chapterText/"+id));
+  toast("تم الحذف"); show("novels");
+};
+window.novelChapters = async id => {
+  const a = list(await get(ref(db,"chapters/"+id))).sort((x,y)=>(x.order||0)-(y.order||0));
+  const v=$("view"); v.innerHTML = `<h3>الفصول</h3><button class="b gh" onclick="show('novels')">رجوع</button>` + (a.length?"":"<div class='card mut'>ما في فصول منشورة.</div>");
+  v.insertAdjacentHTML("beforeend",`<div class="card"><b>نشر فصل جديد</b><label>العنوان</label><input id="c_t"><label>الترتيب</label><input id="c_o" type="number" dir="ltr" value="${a.length+1}"><label><input type="checkbox" id="c_p" style="width:auto"> فصل مدفوع (VIP)</label><label>النص</label><textarea id="c_x" rows="8"></textarea><button class="b ok" onclick="addChapter('${esc(id)}')">نشر الفصل</button></div>`);
+  a.forEach(c=>v.insertAdjacentHTML("beforeend",`<div class="card">${esc(c.order)}. <b>${esc(c.title)}</b> <span class="tag ${c.premium?"v":""}">${c.premium?"مدفوع":"مجاني"}</span>
+   <button class="b gh" onclick="togglePremium('${esc(id)}','${esc(c.key)}',${c.premium?"false":"true"})">${c.premium?"اجعله مجاني":"اجعله مدفوع"}</button><button class="b no" onclick="delChapter('${esc(id)}','${esc(c.key)}')">حذف</button></div>`));
+};
+window.togglePremium = async (n,c,val) => { await update(ref(db,`chapters/${n}/${c}`),{premium:val}); novelChapters(n); };
+window.delChapter = async (n,c) => { if(!confirm("حذف الفصل؟")) return; await remove(ref(db,`chapters/${n}/${c}`)); await remove(ref(db,`chapterText/${n}/${c}`)); novelChapters(n); };
+window.loadComments = async () => {
+  const id=$("cn").value, l=$("cl"); if(!id){l.innerHTML="";return;}
+  const a = list(await get(ref(db,"comments/"+id)));
+  const rs = list(await get(ref(db,"ratings/"+id))); const avg = rs.length ? (rs.reduce((t,x)=>t+(x.stars||0),0)/rs.length).toFixed(2) : "-";
+  $("rl").innerHTML = `<div class="card"><b>التقييمات:</b> ${rs.length} تقييم، المتوسط ${avg}</div>`;
+  l.innerHTML = a.length ? a.map(c=>`<div class="card"><b>${esc(c.name)}</b><div>${esc(c.text)}</div><button class="b no" onclick="delComment('${esc(id)}','${esc(c.key)}')">حذف</button></div>`).join("") : "<p class='mut'>ما في تعليقات.</p>";
+};
+window.delComment = async (n,c) => { await remove(ref(db,`comments/${n}/${c}`)); toast("تم الحذف"); loadComments(); };
+async function findUid(email) {
+  email = email.trim(); if (!email) return null;
+  for (const e of [...new Set([email, email.toLowerCase()])]) {
+    const q = await get(query(ref(db,"users"), orderByChild("profile/email"), equalTo(e))); let uid=null; q.forEach(c=>{uid=c.key}); if (uid) return uid;
+  } return null;
+}
+window.grantVip = async () => {
+  const uid = await findUid($("ve").value); if(!uid){$("vm").textContent="ما لقيت مستخدم بالإيميل ده.";return;}
+  const days = Number($("vd").value); if(!(days>0)){$("vm").textContent="اكتب عدد أيام صحيح.";return;}
+  const until = Date.now()+days*86400000; await set(ref(db,`users/${uid}/vip`),{active:true,until});
+  await notify(uid,"vip","تم تفعيل VIP","ينتهي " + new Date(until).toLocaleDateString("ar"));
+  $("vm").textContent = "تم. ينتهي في " + new Date(until).toLocaleDateString("ar");
+};
+window.revokeVip = async () => {
+  const uid = await findUid($("ve").value); if(!uid){$("vm").textContent="ما لقيت مستخدم بالإيميل ده.";return;}
+  await set(ref(db,`users/${uid}/vip`),{active:false,until:0}); $("vm").textContent="تم إلغاء VIP.";
+};
+</script></body></html>
